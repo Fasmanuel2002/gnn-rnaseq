@@ -10,4 +10,5 @@ dependencies = [
     "scikit-learn>=1.9.1",
     "scikit-survival>=0.28.0",
     "torch>=2.15.0",
+    "torch-geometric>=2.8.1",
 ]
