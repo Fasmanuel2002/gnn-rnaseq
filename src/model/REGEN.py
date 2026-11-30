@@ -2,11 +2,22 @@ import torch.nn as nn
 import torch
 
 class REGEN(nn.Module):
-    def __init__(self, gcn_layers : int, num_genes, dimensionality : int):
+    def __init__(self, k: int, gcn_layers : int, num_genes : int, dimensionality : int, dropout : float):
         super().__init__()
-
+        self.k = k
         self.linear_layer = nn.Linear(in_features=1, out_features=dimensionality)
+        self.ReLU = nn.ReLU()
+        self.dropout = nn.Dropout(p=dropout)
 
     def forward(self, x : torch.Tensor):
         x = x.unsqueeze(-1) # B, G -> B,G,1
         x = self.linear_layer(x) #B, G, d
+        x = self.ReLU(x)
+        x = self.dropout(x)
+        with torch.no_grad():
+            D = torch.cdist(x,x, p=2)
+            D.diagonal(dim1=1, dim2=2).fill_(float("inf")) # how far gene i is from gene j, inf to tell that it works in everyscale #Those diagonal entries happen to be 0, because a gene's distance to itself is always 0. So in practice "fill the diagonal with inf" turns those zeros into inf
+            idx = D.topk(self.k, dim=-1, largest=False).indices #for each gene, the k genes with the smallest distance, i.e. its k most similar genes. Small distance = similar embedding = neighbour.
+            A = torch.zeros_like(D).scatter_(2, idx, 1) #Refill the 0 with the indices so they are 1
+            A = torch.maximum(A, A.transpose(2, 1)) #Computes the element-wise maximum of input and other.
+        return x, A
