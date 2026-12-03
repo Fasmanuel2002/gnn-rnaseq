@@ -1,8 +1,5 @@
 import csv
 
-import numpy as np
-import pandas as pd
-
 
 def load_hallmarks(file_path : str) -> dict[str, set[str]]:
     """
@@ -26,34 +23,13 @@ def load_hallmarks(file_path : str) -> dict[str, set[str]]:
     return hallmarks
 
 
-def hallmark_adjacency(hallmarks : dict[str, set[str]], genes : list[str]) -> pd.DataFrame:
+def hallmark_filter(hallmarks : dict[str, set[str]], genes : list[str]) -> list[str]:
     """
-    Build a gene x gene matrix for REGEN edge weights:
-        1 -> the two genes share at least one Hallmark
-        0 -> they share none (and always 0 on the diagonal)
-    Rows and columns follow the order of `genes`, so pass the fold's selected genes
-    in the same order as the feature columns.
-    shortcut: matches on gene symbol, so 117 Hallmark genes renamed since TCGA 2015 get no edges; upgrade to the Entrez GMT if coverage matters
+    Keep only the genes that are in at least one Hallmark (same order as `genes`)
+    It doesnt use the label so there is no leakage
+    shortcut: matches on gene symbol, so 117 Hallmark genes renamed since TCGA 2015 are never kept; upgrade to the Entrez GMT if that matters
     """
-    genes = pd.Index(genes)
-
-    # Step 1: membership matrix -> one row per Hallmark, one column per gene (1 = gene is in that Hallmark)
-    membership = np.zeros((len(hallmarks), len(genes)))
-    for row, hallmark_genes in enumerate(hallmarks.values()):
-        membership[row] = genes.isin(list(hallmark_genes))
-
-    # Step 2: shared[i, j] = number of Hallmarks that contain both gene i and gene j
-    shared = membership.T @ membership
-
-    # Step 3: we only care IF they share one, not how many; and no self-edges
-    adjacency = (shared > 0).astype(float)
-    np.fill_diagonal(adjacency, 0)
-
-    # Report how useful this prior is for the current genes
-    n_genes = len(genes)
-    genes_with_edges = (adjacency.sum(axis=1) > 0).sum()
-    density = adjacency.sum() / (n_genes * (n_genes - 1))
-    print(f"Genes with >=1 Hallmark edge: {genes_with_edges}/{n_genes} ({genes_with_edges / n_genes:.0%})")
-    print(f"Adjacency density: {density:.2%}")
-
-    return pd.DataFrame(adjacency, index=genes, columns=genes)
+    hallmark_genes = set().union(*hallmarks.values())
+    kept = [gene for gene in genes if gene in hallmark_genes]
+    print(f"Hallmark filter: {len(genes)} -> {len(kept)} genes")
+    return kept
