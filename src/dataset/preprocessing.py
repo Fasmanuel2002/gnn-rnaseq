@@ -102,12 +102,12 @@ class Preprocess:
         print(f"Zero filter (>{threshold:.0%} zeros): {df_mrna.shape[1]} -> {keep.sum()} genes")
         return df_mrna.loc[:, keep]
     
-    def eliminate_low_mean_genes(self, df_mrna : pd.DataFrame, min_mean : float = 50) -> pd.DataFrame:
+    def eliminate_low_median_genes(self, df_mrna : pd.DataFrame, min_median : float = 50) -> pd.DataFrame:
         """
         Drop genes whose mean RSEM count across samples is below `min_mean` (before log2)
         """
-        keep = df_mrna.mean(axis=0) >= min_mean
-        print(f"Mean filter (mean < {min_mean}): {df_mrna.shape[1]} -> {keep.sum()} genes")
+        keep = df_mrna.median(axis=0) >= min_median
+        print(f"Mean filter (mediana < {min_median}): {df_mrna.shape[1]} -> {keep.sum()} genes")
         return df_mrna.loc[:, keep]
     
     def drop_columns(self, df_cga : pd.DataFrame) -> pd.DataFrame:
