@@ -33,7 +33,7 @@ class REGEN(nn.Module):
 
     def build_graph(self, x : torch.Tensor) -> torch.Tensor:
         """
-        Creates the Adjency matrix consisting of 0's and 1 of the connection between genes
+        Creates the Adjency matrix: 1 where two genes are kNN neighbours, then multiplied by the prior (so weighted, not only 0/1)
         """
         with torch.no_grad():
             D = torch.cdist(x,x, p=2) #Computes the batched p-norm distance between each pair
