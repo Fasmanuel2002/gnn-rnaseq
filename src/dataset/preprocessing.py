@@ -77,7 +77,7 @@ class Preprocess:
         df_mrna = self.load_mrna()
         df_mrna = df_mrna.loc[df_mrna.index.intersection(df_cga.index)]  # filter genes on the samples we train on
         df_mrna = self.eliminate_zero_genes(df_mrna=df_mrna)
-        df_mrna = self.eliminate_low_mean_genes(df_mrna=df_mrna)
+        df_mrna = self.eliminate_low_median_genes(df_mrna=df_mrna)
         df_mrna = np.log2(df_mrna + 1)
         df_cga =  df_cga[["Patient ID", "label", "Overall Survival (Months)"]].join(df_mrna, how="inner")
         df_cga = df_cga.dropna()
@@ -104,10 +104,10 @@ class Preprocess:
     
     def eliminate_low_median_genes(self, df_mrna : pd.DataFrame, min_median : float = 50) -> pd.DataFrame:
         """
-        Drop genes whose mean RSEM count across samples is below `min_mean` (before log2)
+        Drop genes whose median RSEM count across samples is below `min_median` (before log2)
         """
         keep = df_mrna.median(axis=0) >= min_median
-        print(f"Mean filter (mediana < {min_median}): {df_mrna.shape[1]} -> {keep.sum()} genes")
+        print(f"Median filter (median < {min_median}): {df_mrna.shape[1]} -> {keep.sum()} genes")
         return df_mrna.loc[:, keep]
     
     def drop_columns(self, df_cga : pd.DataFrame) -> pd.DataFrame:
