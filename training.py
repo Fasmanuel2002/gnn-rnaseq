@@ -76,6 +76,9 @@ def main():
             hidden_dim=config["model"]["hidden_dim"],
             dropout=config["model"]["dropout"]).to(device=device)
 
+        num_parameters = sum(parameter.numel() for parameter in regen_model.parameters() if parameter.requires_grad) #The prior is a buffer, not a parameter
+        print(f"Number of parameters of REGEN: {num_parameters:,}")
+
         #There are ~6 alive for each deceased, pos_weight makes each deceased count ~6 times in the loss
         n_deceased = df_train["label"].sum()
         n_alive = len(df_train) - n_deceased
