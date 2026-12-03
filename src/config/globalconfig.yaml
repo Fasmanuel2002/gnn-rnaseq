@@ -1,0 +1,32 @@
+project:
+  name: REGEN_BRCA
+  description: REGEN predicting vital status on TCGA BRCA
+  seed : 42
+
+data:
+  clinical_path: data/brca_tcga_pub2015_clinical_data.tsv
+  mrna_path: data/data_mrna_seq_v2_rsem.txt
+  hallmarks_path: data/hallmarks_gsea.csv
+  results_dir: results
+
+gene_selection:
+  l1_ratio: 0.5             # 0.5 = half Lasso, half Ridge (needs to be < 1)
+  n_alphas: 50
+
+model:
+  name: REGEN
+  prior: none               # none | pearson | spearman
+  k: 5                      # neighbours of each gene in the kNN graph
+  dimensionality: 32
+  hidden_dim: 64
+  gcn_layers: 2
+  dropout: 0.2
+
+training:
+  n_folds : 5               # each fold 80% train / 20% test
+  val_size : 0.1            # 10% of the train for validation (early stopping)
+  learning_rate: 1.0e-3
+  batch_size : 16
+  epochs : 50
+  patience : 10
+  num_workers : 0

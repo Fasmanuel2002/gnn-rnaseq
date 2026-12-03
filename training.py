@@ -1,0 +1,121 @@
+import random
+import numpy as np
+import torch
+import torch.nn as nn
+
+from src.dataset.preprocessing import Preprocess
+from src.dataset.gene_selection import elastic_net_cox_genes
+from src.dataset.hallmarks import load_hallmarks, hallmark_filter
+from src.dataset.graph_init import correlation_prior
+from src.dataset.dataset import GeneExpressionDataset
+from src.dataset.dataloaders import create_dataloaders
+from src.model.REGEN import REGEN
+from src.utils.train_val_test_fn import train_function, validation_function, test_function
+from src.utils.early_stopping import EarlyStopping
+from src.utils.metrics import report_results
+import yaml
+from sklearn.model_selection import StratifiedKFold, train_test_split
+
+def main():
+    with open("src/config/globalconfig.yaml", "r") as file:
+        config = yaml.safe_load(file)
+
+    seed = config["project"]["seed"]
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print("GPU is available:", torch.cuda.is_available())
+    if torch.cuda.is_available():
+        print("Model of GPU:", torch.cuda.get_device_name(0))
+
+    #Preprocess: Patient ID | label | Overall Survival (Months) | genes
+    df = Preprocess(cga_dataset=config["data"]["clinical_path"], mrna_dataset=config["data"]["mrna_path"]).run_pipeline()
+    gene_columns = df.columns.drop(["Patient ID", "label", "Overall Survival (Months)"]) #The survival time is the target of Cox, never a feature
+    hallmarks = load_hallmarks(config["data"]["hallmarks_path"])
+
+    outer_folds = StratifiedKFold(n_splits=config["training"]["n_folds"], shuffle=True, random_state=seed)
+    results = []
+
+    for (fold, (train_idx, test_idx)) in enumerate(outer_folds.split(df, df["label"]), start=1):
+        print(f"\n========== Fold {fold} ==========")
+        df_train, df_test = df.iloc[train_idx], df.iloc[test_idx]
+
+        #10% of the train for validation, the test is not touched until the end
+        df_train, df_val = train_test_split(df_train, test_size=config["training"]["val_size"], stratify=df_train["label"], random_state=seed)
+
+        #Gene selection only with the train: Elastic net Cox -> Hallmarks
+        cox_genes = elastic_net_cox_genes(
+            X_train=df_train[gene_columns],
+            event=df_train["label"],
+            time=df_train["Overall Survival (Months)"],
+            l1_ratio=config["gene_selection"]["l1_ratio"],
+            n_alphas=config["gene_selection"]["n_alphas"])
+        genes = hallmark_filter(hallmarks=hallmarks, genes=cox_genes)
+        assert len(genes) > config["model"]["k"], f"Only {len(genes)} genes, the kNN needs more genes than k"
+
+        #Prior of the edges (none, pearson, spearman) only with the train
+        prior = correlation_prior(X_train=df_train[genes], method=config["model"]["prior"])
+        prior = torch.tensor(prior.to_numpy(), dtype=torch.float32) # shape -> (genes, genes)
+
+        #Initialize the datasets
+        train_dataset = GeneExpressionDataset(df_train, genes)
+        val_dataset = GeneExpressionDataset(df_val, genes)
+        test_dataset = GeneExpressionDataset(df_test, genes)
+
+        #Create dataloaders
+        train_loader, val_loader, test_loader = create_dataloaders(train_dataset, val_dataset, test_dataset, num_workers=config["training"]["num_workers"], batch_size=config["training"]["batch_size"], seed=seed)
+
+        #Initialize the model
+        regen_model = REGEN(
+            k=config["model"]["k"],
+            gcn_layers=config["model"]["gcn_layers"],
+            dimensionality=config["model"]["dimensionality"],
+            prior=prior,
+            hidden_dim=config["model"]["hidden_dim"],
+            dropout=config["model"]["dropout"]).to(device=device)
+
+        #There are ~6 alive for each deceased, pos_weight makes each deceased count ~6 times in the loss
+        n_deceased = df_train["label"].sum()
+        n_alive = len(df_train) - n_deceased
+        criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(n_alive / n_deceased, dtype=torch.float32, device=device))
+
+        epochs = config["training"]["epochs"]
+        optimizer = torch.optim.Adam(regen_model.parameters(), lr=config["training"]["learning_rate"])
+        lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
+
+        early_stopping = EarlyStopping(patience=config["training"]["patience"], mode="min", verbose=False, path=f"Best_CheckPoint_model_fold{fold}.pt")
+
+        for epoch in range(1, epochs + 1):
+            train_loss = train_function(regen_model, train_loader, optimizer, criterion, device)
+
+            val_loss = validation_function(regen_model, val_loader, criterion, device)
+
+            lr_scheduler.step()
+
+            print(f"fold {fold} | epoch {epoch} | train loss {train_loss:.4f} | val loss {val_loss:.4f}")
+
+            early_stopping(val_loss, regen_model)
+            if early_stopping.early_stop:
+                print("Finished because of the early Stopping")
+                break
+
+        #Test only once, with the weights of the best validation loss
+        early_stopping.load_best_weights(regen_model)
+        test_loss, test_weighted_f1, test_balanced_accuracy, test_auroc = test_function(regen_model, test_loader, criterion, device)
+        print(f"fold {fold} | test loss {test_loss:.4f} | test WF1 {test_weighted_f1:.4f} | test BalAcc {test_balanced_accuracy:.4f} | test AUROC {test_auroc:.4f}")
+
+        results.append({
+            "fold": fold,
+            "n_cox_genes": len(cox_genes),
+            "n_genes": len(genes),
+            "test_weighted_f1": test_weighted_f1,
+            "test_balanced_accuracy": test_balanced_accuracy,
+            "test_auroc": test_auroc,
+            "genes": genes})
+
+    report_results(results, config)
+
+if __name__ == "__main__":
+    main()
