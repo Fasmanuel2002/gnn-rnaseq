@@ -3,7 +3,7 @@ import pandas as pd
 from joblib import Parallel, delayed
 from sklearn.model_selection import KFold
 from sklearn.preprocessing import StandardScaler
-from sksurv.linear_model import CoxnetSurvivalAnalysis, CoxPHSurvivalAnalysis
+from sksurv.linear_model import CoxnetSurvivalAnalysis
 from sksurv.metrics import concordance_index_censored
 from sksurv.util import Surv
 
@@ -50,7 +50,9 @@ def elastic_net_cox_genes(
         l1_ratio : float = 0.5,
         n_alphas : int = 100,
         n_genes : int = 300) -> list[str]:
-    """Elastic net Cox on hallmark genes, return top N by |coef|, fill rest with univariate p-values."""
+    """
+    Elastic net Cox fitted only with the train patients, returns n_genes genes (fewer only if the whole path has fewer)
+    """
     assert "Overall Survival (Months)" not in X_train.columns, "survival time in X (leakage)"
 
     y_surv = Surv.from_arrays(event=event.astype(bool), time=time)
@@ -74,33 +76,15 @@ def elastic_net_cox_genes(
     best_idx = int(np.argmax(mean_scores))
     best_score = float(mean_scores[best_idx])
 
-    #3. Get top N genes by |coefficient|
-    coef = path.coef_[:, best_idx]
-    nonzero_mask = coef != 0
-    n_nonzero = nonzero_mask.sum()
+    #3. Rank: genes of the best alpha by |coef|, then the rest by how early they enter the path (bigger alpha = stronger gene)
+    best_abs_coef = np.abs(path.coef_[:, best_idx])
+    in_path = path.coef_ != 0 # shape -> (genes, alphas), alphas go from big to small
+    entry = np.where(in_path.any(axis=1), in_path.argmax(axis=1), len(alphas)) #len(alphas) = never enters
 
-    if n_nonzero >= n_genes:
-        top_idx = np.argsort(-np.abs(coef))[:n_genes]
-        top_genes = X_train.columns[top_idx].tolist()
-        print(f"Elastic net Cox (C-index {best_score:.3f}): {X_train.shape[1]} -> {n_nonzero} nonzero, kept top {n_genes} by |coef|")
-        return top_genes
+    order = np.lexsort((entry, -best_abs_coef)) #The last key is the main one
+    order = order[entry[order] < len(alphas)][:n_genes] #Never take a gene that is 0 in the whole path
 
-    #4. Fill remaining with univariate Cox p-values
-    top_genes = set(X_train.columns[nonzero_mask].tolist())
-    remaining_needed = n_genes - len(top_genes)
-
-    if remaining_needed > 0:
-        cph = CoxPHSurvivalAnalysis()
-        cph.fit(X_train, y_surv)
-
-        p_values = cph._compute_concordance_index()[1]
-        p_values = pd.Series(p_values, index=X_train.columns)
-        p_values = p_values[~p_values.index.isin(top_genes)]
-        fillup_genes = p_values.nsmallest(remaining_needed).index.tolist()
-        top_genes.update(fillup_genes)
-
-        print(f"Elastic net Cox (C-index {best_score:.3f}): {X_train.shape[1]} -> {n_nonzero} nonzero + {len(fillup_genes)} univariate = {len(top_genes)} total")
-    else:
-        print(f"Elastic net Cox (C-index {best_score:.3f}): {X_train.shape[1]} -> {n_nonzero} nonzero")
-
-    return list(top_genes)
+    n_nonzero = int((best_abs_coef > 0).sum())
+    genes = X_train.columns[order].tolist()
+    print(f"Elastic net Cox (inner C-index {best_score:.3f}): {X_train.shape[1]} -> {n_nonzero} nonzero at best alpha -> kept {len(genes)} (filled from the path: {max(len(genes) - n_nonzero, 0)})")
+    return genes

@@ -4,7 +4,7 @@ import torch.nn as nn
 import torch
 
 class REGEN(nn.Module):
-    def __init__(self, k: int, gcn_layers : int, dimensionality : int, prior : torch.Tensor, hidden_dim : int, dropout : float = 0.2):
+    def __init__(self, k: int, gcn_layers : int, dimensionality : int, prior : torch.Tensor, hidden_dim : int, n_genes : int, dropout : float = 0.2):
         super().__init__()
         self.k = k
         self.linear_layer = nn.Linear(in_features=1, out_features=dimensionality)
@@ -13,7 +13,7 @@ class REGEN(nn.Module):
         self.register_buffer("prior", prior)
         self.prior : torch.Tensor
         self.list_gcn = nn.ModuleList([DenseGCNConv(dimensionality, hidden_dim)] + [DenseGCNConv(hidden_dim, hidden_dim) for _ in range(gcn_layers - 1)])
-        self.out = nn.Linear(hidden_dim, out_features=1)
+        self.out = nn.Linear(n_genes * hidden_dim, out_features=1) #Flatten readout: one weight block per gene, so the model knows which gene is which
 
     def forward(self, x : torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         x = x.unsqueeze(-1) # B, G -> B,G,1
@@ -26,7 +26,7 @@ class REGEN(nn.Module):
         for gcn in self.list_gcn:
             x = self.dropout(self.ReLU(gcn(x, adjency_matrix))) # B, G, hidden_dim
 
-        x = x.mean(dim = 1) # B, hidden_dim
+        x = x.flatten(start_dim=1) # B, G * hidden_dim (a mean over genes made every patient look the same after z-scoring)
         x = self.out(x).squeeze(-1) # B, 
 
         return x, adjency_matrix

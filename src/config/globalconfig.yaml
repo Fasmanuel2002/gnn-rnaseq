@@ -21,14 +21,14 @@ model:
   dimensionality: 32
   hidden_dim: 64
   gcn_layers: 2
-  dropout: 0.3
+  dropout: 0.4
 
 training:
   n_folds : 5               # each fold 80% train / 20% test
   val_size : 0.1            # 10% of the train for validation (early stopping)
-  learning_rate: 5.0e-4
+  learning_rate: 0.0003
   batch_size : 32
   epochs : 200
-  patience : 25
-  weight_decay : 1.0e-4
+  patience : 50
+  weight_decay : 0.0005
   num_workers : 0

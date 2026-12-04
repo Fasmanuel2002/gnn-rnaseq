@@ -103,7 +103,7 @@ def main():
         optimizer = torch.optim.Adam(regen_model.parameters(), lr=config["training"]["learning_rate"], weight_decay=weight_decay)
         lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
-        early_stopping = EarlyStopping(patience=config["training"]["patience"], mode="max", verbose=False, path=f"Best_CheckPoint_model_fold{fold}.pt")
+        early_stopping = EarlyStopping(patience=config["training"]["patience"], mode="min", verbose=False, path=f"Best_CheckPoint_model_fold{fold}.pt")
 
         for epoch in range(1, epochs + 1):
             train_loss = train_function(regen_model, train_loader, optimizer, criterion, device)
