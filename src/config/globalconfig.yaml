@@ -19,16 +19,16 @@ model:
   prior: pearson            # none | pearson | spearman
   k: 10                     # neighbours of each gene in the kNN graph
   dimensionality: 32
-  hidden_dim: 64
+  hidden_dim: 16            # the flatten readout has n_genes * hidden_dim weights: 300 * 16 = 4,800
   gcn_layers: 2
-  dropout: 0.4
+  dropout: 0.5
 
 training:
   n_folds : 5               # each fold 80% train / 20% test
   val_size : 0.1            # 10% of the train for validation (early stopping)
-  learning_rate: 0.0003
+  learning_rate: 1.0e-4     # write the ".0": PyYAML reads 1e-4 as a string
   batch_size : 32
   epochs : 200
-  patience : 50
-  weight_decay : 0.0005
+  patience : 25
+  weight_decay : 1.0e-3
   num_workers : 0
