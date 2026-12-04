@@ -11,22 +11,24 @@ data:
 
 gene_selection:
   l1_ratio: 0.5             # 0.5 = half Lasso, half Ridge (needs to be < 1)
-  n_alphas: 50
+  n_alphas: 100
+  n_genes: 300              # top N genes by |Cox coef|, fill rest with univariate p-value
 
 model:
   name: REGEN
-  prior: none               # none | pearson | spearman
-  k: 5                      # neighbours of each gene in the kNN graph
+  prior: pearson            # none | pearson | spearman
+  k: 10                     # neighbours of each gene in the kNN graph
   dimensionality: 32
   hidden_dim: 64
   gcn_layers: 2
-  dropout: 0.2
+  dropout: 0.3
 
 training:
   n_folds : 5               # each fold 80% train / 20% test
   val_size : 0.1            # 10% of the train for validation (early stopping)
-  learning_rate: 1.0e-3
-  batch_size : 16
-  epochs : 50
-  patience : 10
+  learning_rate: 5.0e-4
+  batch_size : 32
+  epochs : 200
+  patience : 25
+  weight_decay : 1.0e-4
   num_workers : 0

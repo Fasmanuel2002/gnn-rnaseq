@@ -44,11 +44,13 @@ def validation_function(
         regen_model : REGEN,
         validation_loader : DataLoader,
         criterion : nn.BCEWithLogitsLoss,
-        device) -> float:
-
+        device) -> Tuple[float, float]:
+    """Return (val_loss, val_auroc) for early stopping on AUROC"""
     regen_model.eval()
     epoch_loss = 0.0
     total_samples = 0
+    all_probs = []
+    all_labels = []
 
     with torch.no_grad():
         for (x_genes, y_labels) in validation_loader:
@@ -58,12 +60,20 @@ def validation_function(
 
             loss = criterion(logits, y_labels)
 
+            probabilities = torch.sigmoid(logits)
+
+            all_probs.extend(probabilities.cpu().numpy())
+            all_labels.extend(y_labels.cpu().numpy())
+
             batch_samples = y_labels.size(0)
 
             epoch_loss += loss.item() * batch_samples
             total_samples += batch_samples
 
-    return epoch_loss / total_samples
+    val_loss = epoch_loss / total_samples
+    val_auroc = roc_auc_score(np.asarray(all_labels).astype(int), np.asarray(all_probs))
+
+    return val_loss, val_auroc
 
 
 def test_function(

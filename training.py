@@ -51,69 +51,78 @@ def main():
         #10% of the train for validation, the test is not touched until the end
         df_train, df_val = train_test_split(df_train, test_size=config["training"]["val_size"], stratify=df_train["label"], random_state=seed)
 
-        #Gene selection only with the train: Elastic net Cox -> Hallmarks
+        #Hallmark filter FIRST, then elastic net Cox on hallmark genes only
+        hallmark_genes = hallmark_filter(hallmarks=hallmarks, genes=gene_columns.tolist())
         cox_genes = elastic_net_cox_genes(
-            X_train=df_train[gene_columns],
+            X_train=df_train[hallmark_genes],
             event=df_train["label"],
             time=df_train["Overall Survival (Months)"],
             l1_ratio=config["gene_selection"]["l1_ratio"],
-            n_alphas=config["gene_selection"]["n_alphas"])
-        genes = hallmark_filter(hallmarks=hallmarks, genes=cox_genes)
-        assert len(genes) > config["model"]["k"], f"Only {len(genes)} genes, the kNN needs more genes than k"
+            n_alphas=config["gene_selection"]["n_alphas"],
+            n_genes=config["gene_selection"]["n_genes"])
+        genes = cox_genes
+
+        #Adjust k if too many genes
+        k = min(config["model"]["k"], len(genes) - 1)
+        if k < config["model"]["k"]:
+            print(f"Adjusted k: {config['model']['k']} -> {k} (n_genes={len(genes)})")
 
         #Prior of the edges (none, pearson, spearman) only with the train
         prior = correlation_prior(X_train=df_train[genes], method=config["model"]["prior"])
-        prior = torch.tensor(prior.to_numpy(), dtype=torch.float32) # shape -> (genes, genes)
+        prior = torch.tensor(prior.to_numpy(), dtype=torch.float32)
 
-        #Initialize the datasets
-        train_dataset = GeneExpressionDataset(df_train, genes)
-        val_dataset = GeneExpressionDataset(df_val, genes)
-        test_dataset = GeneExpressionDataset(df_test, genes)
+        #Initialize datasets with z-scoring: train fits scaler, val/test use train scaler
+        train_dataset = GeneExpressionDataset(df_train, genes, scaler=None, is_train=True)
+        val_dataset = GeneExpressionDataset(df_val, genes, scaler=train_dataset.scaler, is_train=False)
+        test_dataset = GeneExpressionDataset(df_test, genes, scaler=train_dataset.scaler, is_train=False)
+
+        print(f"Gene selection: {len(hallmark_genes)} hallmark -> {len(cox_genes)} selected | Z-scored on train fold")
 
         #Create dataloaders
         train_loader, val_loader, test_loader = create_dataloaders(train_dataset, val_dataset, test_dataset, num_workers=config["training"]["num_workers"], batch_size=config["training"]["batch_size"], seed=seed)
 
         #Initialize the model
         regen_model = REGEN(
-            k=config["model"]["k"],
+            k=k,
             gcn_layers=config["model"]["gcn_layers"],
             dimensionality=config["model"]["dimensionality"],
             prior=prior,
             hidden_dim=config["model"]["hidden_dim"],
             dropout=config["model"]["dropout"]).to(device=device)
 
-        num_parameters = sum(parameter.numel() for parameter in regen_model.parameters() if parameter.requires_grad) #The prior is a buffer, not a parameter
-        print(f"Number of parameters of REGEN: {num_parameters:,}")
+        num_parameters = sum(parameter.numel() for parameter in regen_model.parameters() if parameter.requires_grad)
+        print(f"Model: {len(genes)} genes, k={k}, {num_parameters:,} parameters")
 
-        #There are ~6 alive for each deceased, pos_weight makes each deceased count ~6 times in the loss
+        #Weighted loss: pos_weight = n_alive / n_deceased
         n_deceased = df_train["label"].sum()
         n_alive = len(df_train) - n_deceased
         criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(n_alive / n_deceased, dtype=torch.float32, device=device))
 
         epochs = config["training"]["epochs"]
-        optimizer = torch.optim.Adam(regen_model.parameters(), lr=config["training"]["learning_rate"])
+        weight_decay = config["training"].get("weight_decay", 1e-4)
+        optimizer = torch.optim.Adam(regen_model.parameters(), lr=config["training"]["learning_rate"], weight_decay=weight_decay)
         lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
-        early_stopping = EarlyStopping(patience=config["training"]["patience"], mode="min", verbose=False, path=f"Best_CheckPoint_model_fold{fold}.pt")
+        early_stopping = EarlyStopping(patience=config["training"]["patience"], mode="max", verbose=False, path=f"Best_CheckPoint_model_fold{fold}.pt")
 
         for epoch in range(1, epochs + 1):
             train_loss = train_function(regen_model, train_loader, optimizer, criterion, device)
+            val_loss, val_auroc = validation_function(regen_model, val_loader, criterion, device)
 
-            val_loss = validation_function(regen_model, val_loader, criterion, device)
             writer.add_scalar("Loss/train", train_loss, epoch)
             writer.add_scalar("Loss/val", val_loss, epoch)
-            
-            
+            writer.add_scalar("AUROC/val", val_auroc, epoch)
+
             lr_scheduler.step()
 
-            print(f"fold {fold} | epoch {epoch} | train loss {train_loss:.4f} | val loss {val_loss:.4f}")
+            print(f"fold {fold} | epoch {epoch} | train loss {train_loss:.4f} | val loss {val_loss:.4f} | val AUROC {val_auroc:.4f}")
 
-            early_stopping(val_loss, regen_model)
+            early_stopping(val_auroc, regen_model)
             if early_stopping.early_stop:
-                print("Finished because of the early Stopping")
+                print("Early stopping triggered")
                 break
 
-        #Test only once, with the weights of the best validation loss
+        #Test only once, with best validation AUROC weights
         early_stopping.load_best_weights(regen_model)
         test_loss, test_weighted_f1, test_balanced_accuracy, test_auroc = test_function(regen_model, test_loader, criterion, device)
         print(f"fold {fold} | test loss {test_loss:.4f} | test WF1 {test_weighted_f1:.4f} | test BalAcc {test_balanced_accuracy:.4f} | test AUROC {test_auroc:.4f}")
@@ -126,6 +135,7 @@ def main():
 
         results.append({
             "fold": fold,
+            "n_hallmark_genes": len(hallmark_genes),
             "n_cox_genes": len(cox_genes),
             "n_genes": len(genes),
             "test_weighted_f1": test_weighted_f1,
