@@ -15,6 +15,8 @@ from src.utils.early_stopping import EarlyStopping
 from src.utils.metrics import report_results
 import yaml
 from sklearn.model_selection import StratifiedKFold, train_test_split
+from torch.utils.tensorboard import SummaryWriter
+import os
 
 def main():
     with open("src/config/globalconfig.yaml", "r") as file:
@@ -37,9 +39,13 @@ def main():
 
     outer_folds = StratifiedKFold(n_splits=config["training"]["n_folds"], shuffle=True, random_state=seed)
     results = []
+    logs_dir = config["data"].get("tensorboard_logs_dir", "runs")
+    os.makedirs(logs_dir, exist_ok=True)
 
     for (fold, (train_idx, test_idx)) in enumerate(outer_folds.split(df, df["label"]), start=1):
         print(f"\n========== Fold {fold} ==========")
+        prior_name = config["model"]["prior"]
+        writer = SummaryWriter(log_dir=os.path.join(logs_dir, f"fold_{fold}_{prior_name}"))
         df_train, df_test = df.iloc[train_idx], df.iloc[test_idx]
 
         #10% of the train for validation, the test is not touched until the end
@@ -94,7 +100,10 @@ def main():
             train_loss = train_function(regen_model, train_loader, optimizer, criterion, device)
 
             val_loss = validation_function(regen_model, val_loader, criterion, device)
-
+            writer.add_scalar("Loss/train", train_loss, epoch)
+            writer.add_scalar("Loss/val", val_loss, epoch)
+            
+            
             lr_scheduler.step()
 
             print(f"fold {fold} | epoch {epoch} | train loss {train_loss:.4f} | val loss {val_loss:.4f}")
@@ -108,6 +117,12 @@ def main():
         early_stopping.load_best_weights(regen_model)
         test_loss, test_weighted_f1, test_balanced_accuracy, test_auroc = test_function(regen_model, test_loader, criterion, device)
         print(f"fold {fold} | test loss {test_loss:.4f} | test WF1 {test_weighted_f1:.4f} | test BalAcc {test_balanced_accuracy:.4f} | test AUROC {test_auroc:.4f}")
+
+        writer.add_scalar("Test/loss", test_loss, fold)
+        writer.add_scalar("Test/weighted_f1", test_weighted_f1, fold)
+        writer.add_scalar("Test/balanced_accuracy", test_balanced_accuracy, fold)
+        writer.add_scalar("Test/auroc", test_auroc, fold)
+        writer.close()
 
         results.append({
             "fold": fold,
