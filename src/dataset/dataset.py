@@ -12,8 +12,7 @@ class GeneExpressionDataset(torch.utils.data.Dataset):
             scaler : Optional[StandardScaler] = None,
             is_train : bool = False):
         """
-        Dataset with optional z-scoring. If is_train=True, fit scaler on this data.
-        Otherwise, apply provided scaler (from train fold).
+        Dataset for making the standar scale, so its make it 
         """
         Y_target = df["label"]
         X_input = df[genes]
