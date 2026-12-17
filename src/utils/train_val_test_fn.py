@@ -119,4 +119,4 @@ def test_function(
 
         test_auroc = roc_auc_score(all_test_y_true, all_test_y_probs)
 
-    return test_total_loss, test_weighted_f1, test_balanced_accuracy, test_auroc
+    return test_total_loss, test_weighted_f1, test_balanced_accuracy, test_auroc, all_test_y_probs #Probabilities in the order of the test patients (no shuffle) for the Kaplan-Meier

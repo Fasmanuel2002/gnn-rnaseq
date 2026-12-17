@@ -4,6 +4,7 @@ import torch
 import torch.nn as nn
 
 from src.dataset.preprocessing import Preprocess
+from src.dataset.survival import censor_at_months
 from src.dataset.gene_selection import elastic_net_cox_genes
 from src.dataset.hallmarks import load_hallmarks, hallmark_filter
 from src.dataset.graph_init import correlation_prior
@@ -13,10 +14,12 @@ from src.model.REGEN import REGEN
 from src.utils.train_val_test_fn import train_function, validation_function, test_function
 from src.utils.early_stopping import EarlyStopping
 from src.utils.metrics import report_results
+from src.utils.kaplan_meier import k_m_surv
 import yaml
 from sklearn.model_selection import StratifiedKFold, train_test_split
 from torch.utils.tensorboard import SummaryWriter
 import os
+from datetime import datetime
 
 def main():
     with open("src/config/globalconfig.yaml", "r") as file:
@@ -34,6 +37,7 @@ def main():
 
     #Preprocess: Patient ID | label | Overall Survival (Months) | genes
     df = Preprocess(cga_dataset=config["data"]["clinical_path"], mrna_dataset=config["data"]["mrna_path"]).run_pipeline()
+    df = censor_at_months(df, months=config["survival"]["months"]) #60 -> label and time censored at 5 years, None -> full follow-up
     gene_columns = df.columns.drop(["Patient ID", "label", "Overall Survival (Months)"]) #The survival time is the target of Cox, never a feature
     hallmarks = load_hallmarks(config["data"]["hallmarks_path"])
 
@@ -41,11 +45,12 @@ def main():
     results = []
     logs_dir = config["data"].get("tensorboard_logs_dir", "runs")
     os.makedirs(logs_dir, exist_ok=True)
+    run_time = datetime.now().strftime("%Y%m%d-%H%M%S") #Each run gets its own folder, so TensorBoard doesn't draw runs on top of each other
 
     for (fold, (train_idx, test_idx)) in enumerate(outer_folds.split(df, df["label"]), start=1):
-        print(f"\n========== Fold {fold} ==========")
+        print(f"Fold {fold}")
         prior_name = config["model"]["prior"]
-        writer = SummaryWriter(log_dir=os.path.join(logs_dir, f"fold_{fold}_{prior_name}"))
+        writer = SummaryWriter(log_dir=os.path.join(logs_dir, f"{run_time}_{prior_name}", f"fold_{fold}"))
         df_train, df_test = df.iloc[train_idx], df.iloc[test_idx]
 
         #10% of the train for validation, the test is not touched until the end
@@ -88,6 +93,7 @@ def main():
             dimensionality=config["model"]["dimensionality"],
             prior=prior,
             hidden_dim=config["model"]["hidden_dim"],
+            n_genes=len(genes),
             dropout=config["model"]["dropout"]).to(device=device)
 
         num_parameters = sum(parameter.numel() for parameter in regen_model.parameters() if parameter.requires_grad)
@@ -103,7 +109,7 @@ def main():
         optimizer = torch.optim.Adam(regen_model.parameters(), lr=config["training"]["learning_rate"], weight_decay=weight_decay)
         lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
-        early_stopping = EarlyStopping(patience=config["training"]["patience"], mode="min", verbose=False, path=f"Best_CheckPoint_model_fold{fold}.pt")
+        early_stopping = EarlyStopping(patience=config["training"]["patience"], mode="max", verbose=False, path=f"Best_CheckPoint_model_fold{fold}.pt")
 
         for epoch in range(1, epochs + 1):
             train_loss = train_function(regen_model, train_loader, optimizer, criterion, device)
@@ -124,7 +130,7 @@ def main():
 
         #Test only once, with best validation AUROC weights
         early_stopping.load_best_weights(regen_model)
-        test_loss, test_weighted_f1, test_balanced_accuracy, test_auroc = test_function(regen_model, test_loader, criterion, device)
+        test_loss, test_weighted_f1, test_balanced_accuracy, test_auroc, test_probabilities = test_function(regen_model, test_loader, criterion, device)
         print(f"fold {fold} | test loss {test_loss:.4f} | test WF1 {test_weighted_f1:.4f} | test BalAcc {test_balanced_accuracy:.4f} | test AUROC {test_auroc:.4f}")
 
         writer.add_scalar("Test/loss", test_loss, fold)
@@ -132,6 +138,14 @@ def main():
         writer.add_scalar("Test/balanced_accuracy", test_balanced_accuracy, fold)
         writer.add_scalar("Test/auroc", test_auroc, fold)
         writer.close()
+
+        km_chi2, km_p_value = k_m_surv(
+            risk=test_probabilities,
+            time=df_test["Overall Survival (Months)"].to_numpy(),
+            event=df_test["label"].to_numpy(),
+            model_name=f"REGEN_{prior_name}",
+            fold=fold,
+            results_dir=config["data"]["results_dir"])
 
         results.append({
             "fold": fold,
@@ -141,6 +155,8 @@ def main():
             "test_weighted_f1": test_weighted_f1,
             "test_balanced_accuracy": test_balanced_accuracy,
             "test_auroc": test_auroc,
+            "km_logrank_chi2": km_chi2,
+            "km_logrank_p": km_p_value,
             "genes": genes})
 
     report_results(results, config)

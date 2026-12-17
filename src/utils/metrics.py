@@ -2,7 +2,7 @@ import json
 import pandas as pd
 from pathlib import Path
 
-def report_results(results : list[dict], config : dict):
+def report_results(results : list[dict], config : dict, results_name : str | None = None):
     """
     Prints the metrics of every fold, the mean ± std, the gene stability and saves everything in a json
     """
@@ -18,6 +18,6 @@ def report_results(results : list[dict], config : dict):
 
     results_dir = Path(config["data"]["results_dir"])
     results_dir.mkdir(exist_ok=True)
-    results_path = results_dir / f"results_prior_{config['model']['prior']}.json"
+    results_path = results_dir / (results_name or f"results_prior_{config['model']['prior']}.json")
     results_path.write_text(json.dumps({"config": config, "folds": results}, indent=2))
     print(f"Results saved in {results_path}")
