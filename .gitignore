@@ -222,3 +222,6 @@ data/
 # training outputs
 results/
 *.pt
+
+# TensorBoard logs
+runs/
